@@ -56,7 +56,8 @@ base64 < ~/.ssh/id_ed25519 | tr -d '\n' | pbcopy
 llmenv secrets set git-ssh-key       # paste, press enter
 ```
 
-On first `up` a new env prompts for any missing account. To rotate:
+On first `up` a new env prompts for any missing account; key material is typed hidden,
+`git-user-name` / `git-user-email` echo normally. To rotate:
 
 ```
 llmenv secrets            # which accounts are set for this project

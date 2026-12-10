@@ -53,8 +53,10 @@ first `up`. `llmenv secrets` is env-relative: it resolves the env from the curre
 root, so there is no way to touch another env's secrets without `cd`. `llmenv rm` deletes
 every `ranmerc/llmenv/<env>` row along with the container and env dir.
 
-On first `up` for a new env, missing accounts are prompted for (hidden input). A
-non-interactive `up -- cmd` with a missing account exits 1 naming the account.
+On first `up` for a new env, missing accounts are prompted for. Key material
+(`opencode-api-key`, `gh-token`, `git-ssh-key`) is typed hidden; `git-user-name` and
+`git-user-email` echo normally. A non-interactive `up -- cmd` with a missing account
+exits 1 naming the account.
 
 If `security` reports `errSecInteractionNotAllowed` (keychain locked, e.g. from an SSH
 session), `up` exits 1 asking to unlock the login keychain; it never retries or blocks on

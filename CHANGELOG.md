@@ -20,3 +20,9 @@ First working version.
   the host. No host `~/.omp`, `~/.ssh`, or gh config is mounted.
 - SSH key injected as a base64 keychain entry into the container's `/run/secrets` tmpfs at
   every `up`, used via `GIT_SSH_COMMAND` with `IdentitiesOnly=yes`. No agent forwarding.
+
+### Changed
+
+- `git-user-name` and `git-user-email` prompts echo normally; only key material
+  (`opencode-api-key`, `gh-token`, `git-ssh-key`) is typed hidden. All five are still
+  stored per-env in the keychain.

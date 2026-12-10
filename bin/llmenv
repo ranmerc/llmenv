@@ -63,14 +63,22 @@ kc_store() {
     security add-generic-password -U -s "$(env_service "$1")" -a "$2" -w "$3" >/dev/null 2>&1
 }
 
+# Accounts whose values are typed hidden. Git identity is not a secret.
+HIDDEN='opencode-api-key gh-token git-ssh-key'
+is_hidden() { case " $HIDDEN " in *" $1 "*) return 0 ;; esac; return 1; }
+
 read_value() {
-    # One line from the TTY (echo off) or from stdin. Multi-line values unsupported.
+    # One line from the TTY or from stdin. Multi-line values unsupported.
     if [ -t 0 ]; then
-        printf 'value for %s: ' "$1" >&2
-        stty -echo 2>/dev/null || true
-        IFS= read -r _line || { stty echo 2>/dev/null || true; die 'no value read'; }
-        stty echo 2>/dev/null || true
-        printf '\n' >&2
+        printf '%s: ' "$1" >&2
+        if is_hidden "$1"; then
+            stty -echo 2>/dev/null || true
+            IFS= read -r _line || { stty echo 2>/dev/null || true; die 'no value read'; }
+            stty echo 2>/dev/null || true
+            printf '\n' >&2
+        else
+            IFS= read -r _line || die 'no value read'
+        fi
     else
         IFS= read -r _line || die 'no value on stdin'
     fi
