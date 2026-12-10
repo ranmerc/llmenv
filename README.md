@@ -1,0 +1,67 @@
+# llmenv
+
+A disposable, persistent Linux sandbox for coding agents, backed by Apple's `container`.
+One container per project. Enter it, run `omp`, tear it down. Nothing of the host's agent
+config, SSH keys or GitHub session is mounted.
+
+## Requirements
+
+- macOS with Apple `container` (built against 1.7.1)
+- One-time system setup:
+
+  ```
+  container system start
+  container system kernel set --recommended
+  ```
+
+## Install
+
+```
+ln -s "$PWD/bin/llmenv" ~/.local/bin/llmenv
+```
+
+## Use
+
+```
+llmenv up              # build/start the env for this project, open a shell
+llmenv up -- omp -p "fix the tests"   # run one command instead of a shell
+llmenv down            # stop it, keep everything
+llmenv rm              # delete container, home dir, and its keychain entries
+```
+
+Multiple agent sessions: run `llmenv up` in as many terminals as you like. Same container,
+same home, independent `omp` processes.
+
+First `up` builds the image (a few minutes: apt, gh, omp). Every later `up` starts the
+container in 1–2 s. `up` rebuilds only when `Containerfile` or `config/omp.yml` changes.
+
+## Secrets
+
+Strictly per-env, in the login keychain, service `ranmerc/llmenv/<env>`. The env name is
+`llmenv-` plus the basename of the project root (git toplevel, else `$PWD`).
+
+| Account | Injected as |
+|---|---|
+| `opencode-api-key` | `OPENCODE_API_KEY` |
+| `gh-token` | `GH_TOKEN` (+ `gh auth setup-git` at create) |
+| `git-ssh-key` | `/run/secrets/id_ed25519` in container tmpfs, via `GIT_SSH_COMMAND` |
+| `git-user-name` | env gitconfig `user.name` |
+| `git-user-email` | env gitconfig `user.email` |
+
+`git-ssh-key` is stored base64-encoded on a single line. Generate it, then paste at the
+prompt:
+
+```
+base64 < ~/.ssh/id_ed25519 | tr -d '\n' | pbcopy
+llmenv secrets set git-ssh-key       # paste, press enter
+```
+
+On first `up` a new env prompts for any missing account. To rotate:
+
+```
+llmenv secrets            # which accounts are set for this project
+llmenv secrets set gh-token
+llmenv secrets rm gh-token
+```
+
+Changing a value takes effect on the next `up`; no recreate needed.

@@ -1,0 +1,317 @@
+#!/bin/sh
+# llmenv — disposable, persistent Linux sandbox for coding agents (Apple containers)
+set -eu
+
+LLMENV_ROOT=${LLMENV_ROOT:-$HOME/.llmenv}
+ACCOUNTS='opencode-api-key gh-token git-ssh-key git-user-name git-user-email'
+IMAGE_REPO=llmenv/base
+CPUS=4
+MEMORY=8G
+SSH_PATH=/run/secrets/id_ed25519
+GIT_SSH_CMD="ssh -i $SSH_PATH -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+
+msg() { printf '%s\n' "$*" >&2; }
+die() { msg "llmenv: $*"; exit 1; }
+
+resolve_repo() {
+    _src=$0
+    while [ -L "$_src" ]; do
+        _dir=$(cd "$(dirname "$_src")" && pwd)
+        _src=$(readlink "$_src")
+        case $_src in
+            /*) ;;
+            *) _src=$_dir/$_src ;;
+        esac
+    done
+    (cd "$(dirname "$_src")/.." && pwd)
+}
+REPO=${LLMENV_REPO:-$(resolve_repo)}
+
+project_root() {
+    _root=$(git rev-parse --show-toplevel 2>/dev/null || true)
+    [ -n "$_root" ] || _root=$PWD
+    printf '%s\n' "$_root"
+}
+
+env_name() {
+    _base=$(basename "$1")
+    _clean=$(printf '%s' "$_base" | tr -c 'A-Za-z0-9_.-' '-' | sed 's/-\{1,\}$//')
+    [ -n "$_clean" ] || _clean=env
+    printf 'llmenv-%s\n' "$_clean"
+}
+
+env_service() { printf 'ranmerc/llmenv/%s\n' "$1"; }
+
+is_tty() { [ -t 0 ] && [ -t 1 ]; }
+
+require_service() {
+    container system status >/dev/null 2>&1 && return 0
+    msg 'llmenv: starting the container service'
+    container system start --enable-kernel-install >/dev/null 2>&1 \
+        || die 'could not start the container service (run `container system start`)'
+}
+
+# --- keychain ---------------------------------------------------------------
+
+kc_get() {
+    # $1 = env name, $2 = account. Fails for both "missing" and "locked".
+    security find-generic-password -s "$(env_service "$1")" -a "$2" -w 2>/dev/null
+}
+
+kc_store() {
+    # $1 = env, $2 = account, $3 = value (single line).
+    security add-generic-password -U -s "$(env_service "$1")" -a "$2" -w "$3" >/dev/null 2>&1
+}
+
+read_value() {
+    # One line from the TTY (echo off) or from stdin. Multi-line values unsupported.
+    if [ -t 0 ]; then
+        printf 'value for %s: ' "$1" >&2
+        stty -echo 2>/dev/null || true
+        IFS= read -r _line || { stty echo 2>/dev/null || true; die 'no value read'; }
+        stty echo 2>/dev/null || true
+        printf '\n' >&2
+    else
+        IFS= read -r _line || die 'no value on stdin'
+    fi
+    [ -n "$_line" ] || die 'empty value refused'
+    printf '%s' "$_line"
+}
+
+kc_rm() {
+    security delete-generic-password -s "$(env_service "$1")" -a "$2" >/dev/null 2>&1 || true
+}
+
+secret() {
+    _value=$(kc_get "$1" "$2") || die "cannot read secret '$2' for $1 (keychain locked?)"
+    printf '%s' "$_value"
+}
+
+ensure_secrets() {
+    # Ensures every account exists for the env, prompting for missing ones.
+    _env=$1
+    for _a in $ACCOUNTS; do
+        kc_get "$_env" "$_a" >/dev/null && continue
+        is_tty || die "secret '$_a' missing for $_env (or keychain locked) and stdin is not a TTY"
+        msg "llmenv: no keychain entry ranmerc/llmenv/$_env:$_a"
+        _val=$(read_value "$_a")
+        kc_store "$_env" "$_a" "$_val" || die "could not store '$_a' (is the login keychain unlocked?)"
+        kc_get "$_env" "$_a" >/dev/null || die "stored '$_a' but cannot read it back (keychain locked?)"
+    done
+}
+
+# --- image ------------------------------------------------------------------
+
+config_sha() {
+    cat "$REPO/Containerfile" "$REPO/config/omp.yml" | shasum -a 256 | cut -c1-8
+}
+
+image_tag() { printf '%s:%s\n' "$IMAGE_REPO" "$(config_sha)"; }
+
+ensure_image() {
+    _tag=$(image_tag)
+    container image inspect "$_tag" >/dev/null 2>&1 && return 0
+    msg "llmenv: building $_tag"
+    container build -t "$_tag" -f "$REPO/Containerfile" "$REPO" >&2 \
+        || die 'image build failed'
+}
+
+# --- env state --------------------------------------------------------------
+
+env_dir() { printf '%s/envs/%s\n' "$LLMENV_ROOT" "$1"; }
+
+check_root() {
+    _meta=$(env_dir "$1")/meta.json
+    [ -f "$_meta" ] || return 0
+    _recorded=$(sed -n 's/.*"project_root":"\([^"]*\)".*/\1/p' "$_meta")
+    [ "$_recorded" = "$2" ] \
+        || die "env name collision: $1 belongs to $_recorded, not $2 (rename one directory)"
+}
+
+write_meta() {
+    mkdir -p "$(env_dir "$1")/home"
+    _escaped=$(printf '%s' "$2" | sed 's/\\/\\\\/g; s/"/\\"/g')
+    printf '{"project_root":"%s","created_at":"%s"}\n' \
+        "$_escaped" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$(env_dir "$1")/meta.json"
+}
+
+seed_config() {
+    _cfg=$(env_dir "$1")/home/.omp/agent/config.yml
+    [ -f "$_cfg" ] && return 0
+    mkdir -p "$(dirname "$_cfg")"
+    cp "$REPO/config/omp.yml" "$_cfg"
+}
+
+container_exists() { container inspect "$1" >/dev/null 2>&1; }
+
+container_running() {
+    container list --all --format json 2>/dev/null \
+        | jq -e --arg n "$1" 'any(.[]?; .configuration.id == $n and .status.state == "running")' >/dev/null 2>&1
+}
+
+# --- commands ---------------------------------------------------------------
+
+cmd_up() {
+    [ "${1:-}" = "--" ] && shift
+    _root=$(project_root)
+    _name=$(env_name "$_root")
+    _dir=$(env_dir "$_name")
+    _ssh=$SSH_PATH
+
+    check_root "$_name" "$_root"
+    require_service
+    ensure_image
+    ensure_secrets "$_name"
+    write_meta "$_name" "$_root"
+    seed_config "$_name"
+
+    _tag=$(image_tag)
+    _created=0
+    if ! container_exists "$_name"; then
+        container run -d --name "$_name" --init --cpus "$CPUS" --memory "$MEMORY" \
+            --mount "type=bind,source=$_root,target=$_root" \
+            --mount "type=bind,source=$_dir/home,target=/home/agent" \
+            --tmpfs /run/secrets \
+            "$_tag" >/dev/null || die 'could not create the container'
+        _created=1
+    elif ! container_running "$_name"; then
+        container start "$_name" >/dev/null || die 'could not start the container'
+    fi
+
+    _gh=$(secret "$_name" gh-token)
+    _git_name=$(secret "$_name" git-user-name)
+    _git_email=$(secret "$_name" git-user-email)
+    _opencode=$(secret "$_name" opencode-api-key)
+
+    # Inject the SSH key into tmpfs (decoded inside the container, never on host disk)
+    { kc_get "$_name" git-ssh-key | tr -d '[:space:]' | base64 -d; printf '\n'; } \
+        | container exec -i -u 0 "$_name" sh -c \
+        "umask 077; mkdir -p /run/secrets; cat > $_ssh; chown 501:20 $_ssh; chmod 400 $_ssh" \
+        || die 'could not inject the SSH key'
+
+    if [ "$_created" = 1 ]; then
+        container exec -e HOME=/home/agent "$_name" \
+            git config --global user.name "$_git_name" >/dev/null 2>&1 || true
+        container exec -e HOME=/home/agent "$_name" \
+            git config --global user.email "$_git_email" >/dev/null 2>&1 || true
+        container exec -e HOME=/home/agent -e GH_TOKEN="$_gh" "$_name" \
+            gh auth setup-git >/dev/null 2>&1 || true
+        msg "created $_name at $_root"
+    fi
+
+    if [ $# -eq 0 ]; then
+        if is_tty; then
+            exec container exec -i -t -u 501:20 -w "$_root" \
+                -e HOME=/home/agent \
+                -e OPENCODE_API_KEY="$_opencode" \
+                -e GH_TOKEN="$_gh" \
+                -e GIT_SSH_COMMAND="$GIT_SSH_CMD" \
+                "$_name" bash -l
+        fi
+        exec container exec -i -u 501:20 -w "$_root" \
+            -e HOME=/home/agent \
+            -e OPENCODE_API_KEY="$_opencode" \
+            -e GH_TOKEN="$_gh" \
+            -e GIT_SSH_COMMAND="$GIT_SSH_CMD" \
+            "$_name" bash -l
+    fi
+
+    _cmd=''
+    for _arg in "$@"; do
+        _esc=$(printf '%s' "$_arg" | sed "s/'/'\\\\''/g")
+        _cmd="$_cmd '$_esc'"
+    done
+    exec container exec -i -u 501:20 -w "$_root" \
+        -e HOME=/home/agent \
+        -e OPENCODE_API_KEY="$_opencode" \
+        -e GH_TOKEN="$_gh" \
+        -e GIT_SSH_COMMAND="$GIT_SSH_CMD" \
+        "$_name" bash -l -c "$_cmd"
+}
+
+cmd_down() {
+    _name=$(env_name "$(project_root)")
+    container_exists "$_name" || { msg "llmenv: $_name does not exist"; return 0; }
+    container_running "$_name" || { msg "llmenv: $_name already stopped"; return 0; }
+    container stop "$_name" >/dev/null
+    msg "stopped $_name"
+}
+
+cmd_rm() {
+    _root=$(project_root)
+    _name=$(env_name "$_root")
+    check_root "$_name" "$_root"
+    if [ "${1:-}" != -f ] && is_tty; then
+        printf 'delete %s, its home, and its keychain entries? [y/N] ' "$_name" >&2
+        read -r _answer
+        case $_answer in
+            y|Y|yes|YES) ;;
+            *) msg 'aborted'; return 0 ;;
+        esac
+    fi
+    container_exists "$_name" && container rm -f "$_name" >/dev/null 2>&1 || true
+    for _a in $ACCOUNTS; do kc_rm "$_name" "$_a"; done
+    rm -rf "$(env_dir "$_name")"
+    msg "removed $_name"
+}
+
+cmd_secrets() {
+    _name=$(env_name "$(project_root)")
+    _action=${1:-list}
+    case $_action in
+        list)
+            for _a in $ACCOUNTS; do
+                if kc_get "$_name" "$_a" >/dev/null; then
+                    printf '%-18s set\n' "$_a"
+                else
+                    printf '%-18s missing\n' "$_a"
+                fi
+            done
+            ;;
+        set)
+            _key=${2:-}
+            [ -n "$_key" ] || die 'usage: llmenv secrets set <account>'
+            case " $ACCOUNTS " in
+                *" $_key "*) ;;
+                *) die "unknown account '$_key' (one of: $ACCOUNTS)" ;;
+            esac
+            _val=$(read_value "$_key")
+            kc_store "$_name" "$_key" "$_val" || die 'could not store the value'
+            msg "stored $(_env_service_str "$_name"):$_key"
+            ;;
+        rm)
+            _key=${2:-}
+            [ -n "$_key" ] || die 'usage: llmenv secrets rm <account>'
+            kc_rm "$_name" "$_key"
+            msg "removed $(_env_service_str "$_name"):$_key"
+            ;;
+        *) die "usage: llmenv secrets [set|rm <account>]" ;;
+    esac
+}
+
+_env_service_str() { env_service "$1"; }
+
+usage() {
+    cat >&2 <<EOF
+usage: llmenv <command>
+
+  up [args...]      start the env and open a shell (or run args)
+  down              stop the env
+  rm [-f]           delete the env, its home, and its secrets
+  secrets           list secret accounts for the current env
+  secrets set KEY   prompt and store a value
+  secrets rm KEY    delete a value
+EOF
+    exit 1
+}
+
+[ $# -gt 0 ] || usage
+_cmd=$1; shift
+case $_cmd in
+    up) cmd_up "$@" ;;
+    down) cmd_down ;;
+    rm) cmd_rm "$@" ;;
+    secrets) cmd_secrets "$@" ;;
+    -h|--help|help) usage ;;
+    *) die "unknown command '$_cmd'" ;;
+esac

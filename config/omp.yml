@@ -1,0 +1,4 @@
+modelRoles:
+  default: opencode-go/deepseek-v4.1-flash
+update:
+  auto: false
