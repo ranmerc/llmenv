@@ -29,6 +29,16 @@ llmenv down            # stop it, keep everything
 llmenv rm              # delete container, home dir, and its keychain entries
 ```
 
+Starting a new project with another env's credentials (path or env id):
+
+```
+llmenv up --copy-secrets ../old-project
+llmenv up --copy-secrets llmenv-old-project
+```
+
+Only missing rows are copied; anything already present is kept and reported. The new env
+gets its own home, config and sessions — just the secrets move.
+
 Multiple agent sessions: run `llmenv up` in as many terminals as you like. Same container,
 same home, independent `omp` processes.
 

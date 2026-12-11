@@ -13,6 +13,9 @@ First working version.
 - `llmenv rm [-f]` — delete the container, its env home directory, and its keychain entries.
 - `llmenv secrets` / `secrets set KEY` / `secrets rm KEY` — per-env secrets stored in the
   login keychain under `ranmerc/llmenv/<env>`.
+- `llmenv up --copy-secrets <env|path>` — seed a new env from another env's keychain rows.
+  Missing rows only; existing rows are kept and reported. Paths resolve through the git
+  toplevel, env ids are accepted with or without the `llmenv-` prefix.
 - `Containerfile` — Debian bookworm-slim base, git/gh/jq/rg/fd/tmux/openssh/python3/
   build-essential, pinned omp Linux arm64 binary, uid 501 gid 20 to match the host user.
 - `config/omp.yml` — vendored sandbox omp config (opencode-go default model, auto-update off).

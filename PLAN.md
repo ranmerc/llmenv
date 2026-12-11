@@ -18,6 +18,7 @@ Four verbs. `up` is the entry point; there is no separate `ex`/`omp`/`sh`.
 | Command | Behaviour |
 |---|---|
 | `llmenv up [args…]` | Ensure image → ensure env → create or start container → inject secrets → shell at project root. With `args`: run them instead, non-interactive, exit with their status. |
+| `llmenv up --copy-secrets <env\|path>` | Before starting, merge any missing secret rows from another env into this one. Existing rows are kept and reported; source may be a path (git toplevel) or an env id. |
 | `llmenv down` | `container stop`. Keeps container, home, image. No-op if already stopped/missing. |
 | `llmenv rm [-f]` | Stop, delete container, delete `~/.llmenv/envs/<name>`. Image and workspace untouched. Confirms on a TTY unless `-f`. |
 | `llmenv secrets` | List the five account names and whether each is set. Never prints values. |

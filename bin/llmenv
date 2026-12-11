@@ -42,6 +42,53 @@ env_name() {
 
 env_service() { printf 'ranmerc/llmenv/%s\n' "$1"; }
 
+path_root() {
+    # Project root for an arbitrary directory argument.
+    _r=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null || true)
+    [ -n "$_r" ] || _r=$(cd "$1" 2>/dev/null && pwd) || die "no such directory: $1"
+    printf '%s\n' "$_r"
+}
+
+source_env() {
+    # Accepts a path (anything that is a directory) or an env id, with or without prefix.
+    case $1 in
+        */*)
+            [ -d "$1" ] || die "no such directory: $1"
+            env_name "$(path_root "$1")"
+            return 0
+            ;;
+    esac
+    if [ -d "$1" ]; then
+        env_name "$(path_root "$1")"
+        return 0
+    fi
+    case $1 in
+        llmenv-*) printf '%s\n' "$1" ;;
+        *) printf 'llmenv-%s\n' "$1" ;;
+    esac
+}
+
+copy_secrets() {
+    # $1 = destination env, $2 = source env. Merges missing rows only.
+    _dst=$1
+    _src=$2
+    [ "$_src" = "$_dst" ] && die "source and destination are the same env ($_dst)"
+    _found=0
+    for _a in $ACCOUNTS; do
+        kc_get "$_src" "$_a" >/dev/null 2>&1 && { _found=1; break; }
+    done
+    [ "$_found" = 1 ] || die "no secrets stored for $_src"
+    for _a in $ACCOUNTS; do
+        if kc_get "$_dst" "$_a" >/dev/null 2>&1; then
+            msg "llmenv: keeping existing $_a for $_dst"
+            continue
+        fi
+        _v=$(kc_get "$_src" "$_a") || continue
+        kc_store "$_dst" "$_a" "$_v" || die "could not store '$_a' (is the login keychain unlocked?)"
+        msg "llmenv: copied $_a from $_src"
+    done
+}
+
 is_tty() { [ -t 0 ] && [ -t 1 ]; }
 
 require_service() {
@@ -160,7 +207,24 @@ container_running() {
 # --- commands ---------------------------------------------------------------
 
 cmd_up() {
-    [ "${1:-}" = "--" ] && shift
+    _copy_src=''
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --copy-secrets)
+                [ $# -ge 2 ] || die 'usage: llmenv up [--copy-secrets <env|path>] [-- args...]'
+                _copy_src=$2
+                shift 2
+                ;;
+            --copy-secrets=*)
+                _copy_src=${1#*=}
+                shift
+                ;;
+            --) shift; break ;;
+            *) break ;;
+        esac
+    done
+    [ -n "$_copy_src" ] || _copy_src=''
+
     _root=$(project_root)
     _name=$(env_name "$_root")
     _dir=$(env_dir "$_name")
@@ -169,6 +233,10 @@ cmd_up() {
     check_root "$_name" "$_root"
     require_service
     ensure_image
+    if [ -n "$_copy_src" ]; then
+        _src=$(source_env "$_copy_src")
+        copy_secrets "$_name" "$_src"
+    fi
     ensure_secrets "$_name"
     write_meta "$_name" "$_root"
     seed_config "$_name"
@@ -304,6 +372,8 @@ usage() {
 usage: llmenv <command>
 
   up [args...]      start the env and open a shell (or run args)
+  up --copy-secrets <env|path>
+                    seed any missing secrets from another env, then start
   down              stop the env
   rm [-f]           delete the env, its home, and its secrets
   secrets           list secret accounts for the current env
