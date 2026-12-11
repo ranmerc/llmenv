@@ -7,6 +7,9 @@ config, SSH keys or GitHub session is mounted.
 ## Requirements
 
 - macOS with Apple `container` (built against 1.7.1)
+- `jq`, `expect`, `security`, `shasum` on `PATH` (`expect` and `security` ship with macOS;
+  `jq` is not part of a stock install — `brew install jq`). `llmenv` checks for them up
+  front and names the missing tool.
 - One-time system setup:
 
   ```
@@ -27,13 +30,19 @@ llmenv up              # build/start the env for this project, open a shell
 llmenv up -- omp -p "fix the tests"   # run one command instead of a shell
 llmenv update          # recreate the env on the image built from the current Containerfile
 llmenv down            # stop it, keep everything
-llmenv rm              # delete container, home dir, and its keychain entries
+llmenv rm              # delete container, home dir, and its keychain entries (asks first)
+llmenv rm -f           # same, without the prompt (required when stdin is not a TTY)
 ```
+
+The image is built with the host user's `id -u`/`id -g` baked in (build args
+`AGENT_UID`/`AGENT_GID`), so files the agent writes keep sane ownership. A different host
+user gets a different image tag.
 
 `up` never rebuilds an existing container's image. When `Containerfile` or `config/omp.yml`
 changes, the next `up` prints the tag diff and keeps running the old image; `llmenv update`
-builds the new image and recreates the container. Home and keychain survive; in-container
-installs (`/tmp`, `/opt`, apt packages) do not.
+builds the new image, recreates the container, and re-seeds `~/.omp/agent/config.yml` from
+the repo. Home (sessions, gitconfig, installed tooling in `$HOME`) and keychain survive;
+in-container installs outside `$HOME` (`/tmp`, `/opt`, apt packages) do not.
 
 Starting a new project with another env's credentials (path or env id):
 
@@ -71,6 +80,12 @@ prompt:
 base64 < ~/.ssh/id_ed25519 | tr -d '\n' | pbcopy
 llmenv secrets set git-ssh-key       # paste, press enter
 ```
+
+Values reach the keychain through `security`'s own hidden prompt, never its argv, so they
+never show up in `ps`. That prompt truncates at 128 bytes, so longer values (a base64 RSA
+key) are split across keychain rows `<account>.1`…`<account>.N`, with the chunk count in
+`<account>.0`. `secrets`, `secrets rm`, `up --copy-secrets` and the injected env file all
+see the whole value; you only need to know this if you inspect the keychain by hand.
 
 On first `up` a new env prompts for any missing account; key material is typed hidden,
 `git-user-name` / `git-user-email` echo normally. To rotate:

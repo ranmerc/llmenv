@@ -90,7 +90,7 @@ so `meta.json` will show `/private/tmp/proj-dst`. That is expected.
 |---|---|---|---|
 | LV-25 | Create is fast | second project, image cached | `up` → shell in ≤ 3 s |
 | LV-26 | Workdir | `llmenv up -- pwd` | identical absolute path to the host project root |
-| LV-27 | User | `llmenv up -- id -u; id -g` | `501`, `20`; `$HOME` = `/home/agent` |
+| LV-27 | User | `llmenv up -- id -u; id -g` | the host's `id -u`/`id -g` (501/20 on the reference Mac); `$HOME` = `/home/agent` |
 | LV-28 | Isolation | `ls /home/agent`, check for host dotfiles | no host `~/.omp`, `~/.ssh`, gh config; only what the env wrote |
 | LV-29 | SSH key | `ls -l /run/secrets/id_ed25519`, `ssh-keygen -y -f …` | mode `0400`, parseable, public key equals `/tmp/llmenv-test-key.pub` |
 | LV-30 | Key re-injected | `llmenv down && llmenv up -- ls -l /run/secrets` | key present again (tmpfs is wiped by stop) |
@@ -101,7 +101,7 @@ so `meta.json` will show `/private/tmp/proj-dst`. That is expected.
 | LV-35 | omp auth path | `llmenv up -- omp -p 'hi'` with a dummy `OPENCODE_API_KEY` | reaches the API and fails authentication (proves env var wiring), non-zero exit |
 | LV-35a | No secrets in host argv | start `llmenv up -- sh -c 'sleep 5'` in the background, then `ps -axo command \| grep -E 'OPENCODE_API_KEY=\|GH_TOKEN='` | zero matches; the `container exec` line shows only `-w` and `-e HOME` |
 | LV-35b | Tab title | inspect the terminal title while the session runs | shows `container exec … -w <project>`, no key material |
-| LV-35c | Secret file | `ls -l /run/secrets/env` | `0400`, uid 501, contains `OPENCODE_API_KEY`, `GH_TOKEN`, `GIT_SSH_COMMAND`; no trailing shell metacharacters broken by quoting (values with spaces survive) |
+| LV-35c | Secret file | `ls -l /run/secrets/env` | `0400`, uid `$(id -u)`, contains `OPENCODE_API_KEY`, `GH_TOKEN`, `GIT_SSH_COMMAND`; no trailing shell metacharacters broken by quoting (values with spaces survive) |
 | LV-35d | Re-injected after stop | `down`, then `up -- sh -c 'echo ${GH_TOKEN}'` | value present again (tmpfs was wiped) |
 | LV-36 | Exit code passthrough | `llmenv up -- sh -c 'exit 7'; echo $?` | `7` |
 | LV-37 | Piped, no hang | `llmenv up -- omp -p 'list files' \| cat` | no TTY allocated, terminates |
@@ -125,6 +125,45 @@ with the same name/mounts, then resetting the container after each case.
 | LV-47 | Home preserved, rootfs dropped | before update: `echo keep > ~/.llmenv/envs/<env>/home/marker.txt` and `container exec <env> touch /tmp/local-file`; after update check both | `marker.txt` intact; `/tmp/local-file` gone |
 | LV-48 | Secrets preserved | `llmenv secrets` before/after update | all five still `set`; next `up` injects them (`echo $GH_TOKEN`) |
 | LV-49 | No force flag | `llmenv update -f` | exit 1, `usage: llmenv update` |
+
+---
+
+## 4c. Hardening (0.2.0)
+
+| ID | Case | Steps | Expected |
+|---|---|---|---|
+| LV-50 | No secret on host argv | put a fake `security` on `PATH` that logs `$*` and prompts (see §4c harness), then `printf 'sekret value\n' \| llmenv secrets set gh-token` | exit 0, `grep -c sekret` on the log = 0, the last line ends with `-w`, value stored once |
+| LV-51 | Long value chunked | `llmenv secrets set git-ssh-key` with a 576-char base64 key | `security find-generic-password -s <svc> -a git-ssh-key.0 -w` = `6`, rows `.1`…`.6` exist, `up` gives a 432-byte parseable key |
+| LV-52 | Short value clears chunks | set `git-ssh-key` to `abc` after LV-51 | plain row `abc`; `.0`…`.6` all gone |
+| LV-53 | Corrupt key refused | set `git-ssh-key` to `abc`, then `llmenv up -- true` | exit 1, `does not decode to a private key`; `/run/secrets/id_ed25519` unchanged |
+| LV-54 | `rm` needs `-f` off-TTY | `printf '' \| llmenv rm` | exit 1, `refusing to delete a non-TTY session without -f`; env dir and keychain rows intact |
+| LV-55 | Dead service never wipes | stub `container` on `PATH` (`#!/bin/sh\nexit 1`), then `llmenv rm -f` and `llmenv down` | both exit 1 with `could not start the container service`; env dir still there |
+| LV-56 | Quoted project path | `mkdir '/tmp/weird "q"\b'`, run `llmenv secrets` twice there | both exit 0 (no false collision); `meta.json` round-trips the path |
+| LV-57 | Host uid/gid baked in | `container build -t probe --build-arg AGENT_UID=1234 --build-arg AGENT_GID=1234 -f Containerfile . && container run --rm probe id -u` | `1234` |
+| LV-58 | Config refresh | append `# drift` to `config/omp.yml`, `llmenv update`, `cmp config/omp.yml ~/.llmenv/envs/<env>/home/.omp/agent/config.yml` | identical; revert and `update` again |
+| LV-59 | Missing host tool | `PATH` with only `container`/`id` symlinks, run `llmenv secrets` | exit 1, `required host tool 'jq' not found` |
+| LV-60 | Help exits 0 | `llmenv --help >/dev/null; echo $?` | `0` |
+| LV-61 | Echo restored | Ctrl-D (or Ctrl-C) at a hidden `secrets set` prompt, then `stty -a \| tr ' ' '\n' \| grep -cx -- -echo` | `0` |
+
+§4c harness for LV-50:
+
+```
+T=$(mktemp -d); mkdir -p "$T/bin"
+cat > "$T/bin/security" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >> "$FAKE_LOG"
+case $1 in
+  find-generic-password) exit 1 ;;
+  add-generic-password)
+    printf 'password data for new item: '; IFS= read -r p
+    printf 'retype password for new item: '; IFS= read -r q
+    [ "$p" = "$q" ] || exit 1
+    printf '%s\n' "$p" >> "$FAKE_LOG.value"; exit 0 ;;
+esac
+exit 0
+SH
+chmod +x "$T/bin/security"
+```
 
 ---
 

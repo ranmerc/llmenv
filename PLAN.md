@@ -20,8 +20,8 @@ Four verbs. `up` is the entry point; there is no separate `ex`/`omp`/`sh`.
 | `llmenv up [args…]` | Ensure image → ensure env → create or start container → inject secrets → shell at project root. With `args`: run them instead, non-interactive, exit with their status. |
 | `llmenv up --copy-secrets <env\|path>` | Before starting, merge any missing secret rows from another env into this one. Existing rows are kept and reported; source may be a path (git toplevel) or an env id. |
 | `llmenv down` | `container stop`. Keeps container, home, image. No-op if already stopped/missing. |
-| `llmenv update` | Recreate this env's container on `image_tag`. Builds the image if missing, no-op when already current, exits 0 with a message when there is no container. Home and keychain kept; the container rootfs (installed packages, `/tmp`, `/opt`) is discarded. |
-| `llmenv rm [-f]` | Stop, delete container, delete `~/.llmenv/envs/<name>`. Image and workspace untouched. Confirms on a TTY unless `-f`. |
+| `llmenv update` | Recreate this env's container on `image_tag`. Builds the image if missing, no-op when already current, exits 0 with a message when there is no container. Home and keychain kept except `~/.omp/agent/config.yml`, which is re-seeded from `config/omp.yml`; the container rootfs (installed packages, `/tmp`, `/opt`) is discarded. |
+| `llmenv rm [-f]` | Stop, delete container, delete `~/.llmenv/envs/<name>`. Image and workspace untouched. Requires a TTY to confirm unless `-f`; refuses when the container service is unavailable. |
 | `llmenv secrets` | List the five account names and whether each is set. Never prints values. |
 | `llmenv secrets set KEY` | `security add-generic-password -U … -w` (hidden prompt, no value on argv). |
 | `llmenv secrets rm KEY` | `security delete-generic-password`. |
@@ -48,7 +48,11 @@ Rendered as `ranmerc/llmenv/personal-site:gh-token`. Read with
 `security find-generic-password -s 'ranmerc/llmenv/<env>' -a <account> -w`.
 
 Write: `security add-generic-password -U -s 'ranmerc/llmenv/<env>' -a <account> -w`
-(prompt form; `-U` upserts). Delete: `security delete-generic-password -s … -a …`.
+(prompt form; `-U` upserts). The value is fed to that prompt over a pty, so it never
+appears in `security`'s argv. The prompt buffer is 128 bytes, so values longer than 100
+bytes are stored as `<account>.1`…`<account>.N` with the chunk count in `<account>.0`,
+written last. Delete: `security delete-generic-password -s … -a …` for the plain row plus
+every chunk row.
 
 No `default` service, no inheritance, no copy. A new env prompts for all five accounts on
 first `up`. `llmenv secrets` is env-relative: it resolves the env from the current project
@@ -91,13 +95,14 @@ image/runtime concerns: the Containerfile ends with `USER agent` and
 exec'd children don't accumulate as zombies and `stop` doesn't wait out a timeout).
 `--cpus`/`--memory` are the only policy knobs, and they stay on the command line.
 
-- Image user `agent`, uid 501, gid 20 (matches host user; files land with correct
-  ownership through the bind mount). `HOME=/home/agent`.
+- Image user `agent`, uid/gid equal to the host user's `id -u`/`id -g` (build args
+  `AGENT_UID`/`AGENT_GID`; also part of the image tag; files land with correct ownership
+  through the bind mount). `HOME=/home/agent`.
 - Workspace is mounted at its **identical absolute path** inside the container, so omp
   session directories, git worktrees and absolute paths agree on both sides.
 - `/run/secrets` is tmpfs. At every `up` the base64 SSH key is decoded as root into
-  `/run/secrets/id_ed25519`, `0400 501:20`. It vanishes when the container stops and is
-  re-injected on next `up`.
+  `/run/secrets/id_ed25519`, `0400 agent` (host uid/gid). It vanishes when the container
+  stops and is re-injected on next `up`.
 - Everything else is container-local. No host `$HOME` mount, ever.
 
 Injected into tmpfs at `up`, never through `container exec -e` (which would expose the
@@ -105,8 +110,8 @@ value in host argv and the terminal title):
 
 | File in `/run/secrets` | Contents | Consumed by |
 |---|---|---|
-| `env` (0400, uid 501) | `OPENCODE_API_KEY`, `GH_TOKEN`, `GIT_SSH_COMMAND` | `/etc/profile.d/llmenv.sh` in the image, sourced by every login shell |
-| `id_ed25519` (0400, uid 501) | decoded private key | `GIT_SSH_COMMAND` from `env` |
+| `env` (0400, host uid) | `OPENCODE_API_KEY`, `GH_TOKEN`, `GIT_SSH_COMMAND` | `/etc/profile.d/llmenv.sh` in the image, sourced by every login shell |
+| `id_ed25519` (0400, host uid) | decoded private key | `GIT_SSH_COMMAND` from `env` |
 
 Both files are written via stdin by root and vanish when the container stops; each `up`
 re-injects them, so rotating a secret needs no recreate. `container exec` itself carries
@@ -130,7 +135,8 @@ or its `llmenv.config-sha` label differs from the current hash.
   18.20.0; upstream currently 19.4.10 — pin whatever is current at build time and record
   it). Binary at `/usr/local/bin/omp`, mode 0555, owned by root so in-container
   self-update fails harmlessly.
-- `/home/agent` exists in the image with uid 501 gid 20, then is shadowed by the bind mount.
+- `/home/agent` exists in the image with the host user's uid/gid, then is shadowed by the
+  bind mount.
 - `/etc/profile.d/llmenv.sh` sources `/run/secrets/env` when present, so login shells get the
   injected secrets without any `-e` on `container exec`.
 - Image ends with `USER agent` and `CMD ["sleep", "infinity"]`; the container is started
@@ -205,7 +211,8 @@ Installed by symlinking `bin/llmenv` into `~/.local/bin`.
 
 ## Verification
 
-1. `llmenv up` on this repo → shell prompt, `pwd` equals project root, `id -u` = 501.
+1. `llmenv up` on this repo → shell prompt, `pwd` equals project root, `id -u` equals the
+   host's `id -u`.
 2. `omp -p "print the value of pwd"` inside → exit 0, model resolves from opencode-go.
 3. `llmenv up -- omp -p "list files"` from the host, piped to `cat` → no TTY hang.
 4. `gh auth status`, `ssh -T git@github.com` inside → authenticated as the configured account.
@@ -226,7 +233,9 @@ Installed by symlinking `bin/llmenv` into `~/.local/bin`.
   virtiofs is not always reliable; watch for missed changes in omp's file watcher.
 - **Shared env home**: concurrent omp processes share `~/.omp` (sqlite WAL). Should hold;
   if it doesn't, the escape hatch is a per-shell `omp --profile`.
-- **uid assumption**: hardcoded 501:20. Changing the host account id requires a rebuild.
+- **uid**: taken from the host (`AGENT_UID`/`AGENT_GID`, part of the image tag), so a
+  different host user builds their own image. Debian's gid 20 (`dialout`) forces
+  `groupadd -o`; the numeric gid is what the bind mount uses.
 - **No nested containers**: agent cannot run docker inside the sandbox.
 - **First run is slow**: kernel download + image build; every later `up` is a container
   start (~1–3 s).

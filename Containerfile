@@ -1,4 +1,4 @@
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
@@ -42,9 +42,12 @@ RUN printf '%s\n' \
       'fi' > /etc/profile.d/llmenv.sh \
  && chmod 0644 /etc/profile.d/llmenv.sh
 
-# uid/gid match the macOS host user so bind-mounted files keep sane ownership
-RUN groupadd -g 20 agent 2>/dev/null || true \
- && useradd -u 501 -g 20 -m -s /bin/bash agent \
+# uid/gid match the macOS host user so bind-mounted files keep sane ownership.
+# -o allows reusing a gid that already exists in Debian (e.g. 20 = dialout).
+ARG AGENT_UID=501
+ARG AGENT_GID=20
+RUN groupadd -o -g "$AGENT_GID" agent 2>/dev/null || true \
+ && useradd -u "$AGENT_UID" -g "$AGENT_GID" -m -s /bin/bash agent \
  && echo 'agent ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/agent \
  && chmod 0440 /etc/sudoers.d/agent
 

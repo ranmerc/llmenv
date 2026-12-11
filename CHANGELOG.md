@@ -1,5 +1,50 @@
 # Changelog
 
+## [0.2.0] - 2026-12-11
+
+Security and correctness hardening after reviewing the container JSON, the `security` CLI
+and the 0.1.0 script.
+
+### Security
+
+- Keychain writes no longer put the secret on the host's `security` argv. `kc_store` drives
+  `security`'s own hidden `-w` prompt over a pty (`expect`), so values are invisible to
+  `ps`. `security`'s prompt buffer is 128 bytes, so longer values are split into
+  `<account>.1`…`<account>.N` rows with the count in `<account>.0`; reads, `secrets rm` and
+  `--copy-secrets` reassemble or delete them as one value.
+- `llmenv rm` refuses to delete anything when stdin is not a TTY unless `-f` is passed, and
+  probes the container service first. Previously a dead service made `container_exists`
+  false and wiped home and keychain while leaving the container alive.
+- A failed `container rm` is now fatal instead of ignored.
+- `down` checks the env's recorded owner before reporting `does not exist`, and never
+  reports a dead service as a missing env.
+- `up` validates the decoded SSH key (`base64 -d` status plus a `PRIVATE KEY` check) and
+  aborts instead of writing an empty/garbage key.
+- `/run/secrets/env` and the SSH key are staged in a per-PID temp file and `mv`-ed into
+  place, so concurrent `up`s never source a half-written file.
+- `secrets`, `secrets set` and `secrets rm` now claim the env name (writing `meta.json` on
+  first use), so a second project with the same basename can no longer read or plant rows
+  for the first. `--copy-secrets` fails loudly on an unreadable source row instead of
+  skipping it.
+
+### Fixed
+
+- `meta.json` is read and written with `jq`; a project path containing `"` or `\` round-trips
+  and no longer produces a false `env name collision`.
+- `llmenv update` re-seeds `~/.omp/agent/config.yml` from `config/omp.yml`, so a config
+  change actually reaches an existing env (the image rebuild was previously unused).
+- The agent uid/gid come from the host (`AGENT_UID`/`AGENT_GID` build args, `id -u`/`id -g`
+  at runtime) instead of a hardcoded 501/20. They are part of the image tag.
+- Missing host tools are reported by name (`jq`, `expect`, `security`, `shasum`) instead of
+  surfacing later as `could not start the container`.
+- The hidden prompt restores terminal echo if the read is interrupted.
+- `llmenv --help` exits 0; the no-argument usage still exits 1.
+
+### Changed
+
+- Base image pinned: `debian:bookworm-slim@sha256:e67eead…ce0e`.
+- Requirements now list `jq` and `expect`.
+
 ## [0.1.0] - 2026-12-10
 
 First working version.
