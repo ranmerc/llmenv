@@ -76,3 +76,7 @@ llmenv secrets rm gh-token
 ```
 
 Changing a value takes effect on the next `up`; no recreate needed.
+
+## Tests
+
+Manual cases, fixtures and cleanup: `TEST.md`.
