@@ -29,3 +29,7 @@ First working version.
 - `git-user-name` and `git-user-email` prompts echo normally; only key material
   (`opencode-api-key`, `gh-token`, `git-ssh-key`) is typed hidden. All five are still
   stored per-env in the keychain.
+- Secrets no longer travel through `container exec -e`. `up` writes them to
+  `/run/secrets/env` in the container's tmpfs and `/etc/profile.d/llmenv.sh` sources it on
+  login, so no key appears in host argv, `ps`, or the terminal tab title. The SSH key
+  follows the same path.

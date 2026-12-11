@@ -99,6 +99,10 @@ so `meta.json` will show `/private/tmp/proj-dst`. That is expected.
 | LV-33 | omp present | `llmenv up -- omp --version` | pinned version from the image, not the host's brew build |
 | LV-34 | omp config | `cat /home/agent/.omp/agent/config.yml` | `modelRoles.default: opencode-go/deepseek-v4.1-flash`, `update.auto: false` |
 | LV-35 | omp auth path | `llmenv up -- omp -p 'hi'` with a dummy `OPENCODE_API_KEY` | reaches the API and fails authentication (proves env var wiring), non-zero exit |
+| LV-35a | No secrets in host argv | start `llmenv up -- sh -c 'sleep 5'` in the background, then `ps -axo command \| grep -E 'OPENCODE_API_KEY=\|GH_TOKEN='` | zero matches; the `container exec` line shows only `-w` and `-e HOME` |
+| LV-35b | Tab title | inspect the terminal title while the session runs | shows `container exec … -w <project>`, no key material |
+| LV-35c | Secret file | `ls -l /run/secrets/env` | `0400`, uid 501, contains `OPENCODE_API_KEY`, `GH_TOKEN`, `GIT_SSH_COMMAND`; no trailing shell metacharacters broken by quoting (values with spaces survive) |
+| LV-35d | Re-injected after stop | `down`, then `up -- sh -c 'echo ${GH_TOKEN}'` | value present again (tmpfs was wiped) |
 | LV-36 | Exit code passthrough | `llmenv up -- sh -c 'exit 7'; echo $?` | `7` |
 | LV-37 | Piped, no hang | `llmenv up -- omp -p 'list files' \| cat` | no TTY allocated, terminates |
 | LV-38 | Quoting | `llmenv up -- bash -c 'echo "nested $((1+1))"'` | `nested 2` |
@@ -162,4 +166,6 @@ Expected: no test container ids, only real envs under `~/.llmenv/envs`, and
   `container system kernel set --recommended`.
 - **Image tag drift**: `llmenv/base:<sha>` is keyed on `Containerfile` + `config/omp.yml`
   content. Editing either triggers a rebuild on the next `up`; existing containers keep
-  running the old image until `rm`.
+  running the old image until `rm`. This bit once: a container created before
+  `/etc/profile.d/llmenv.sh` existed still receives secrets through the old path (and leaks
+  them in argv) until it is recreated.

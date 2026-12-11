@@ -31,6 +31,17 @@ RUN curl -fsSL -o /usr/local/bin/omp \
 
 RUN ln -s /usr/bin/fdfind /usr/local/bin/fd
 
+# Secrets are injected by llmenv into /run/secrets/env (tmpfs) at every up, never
+# through argv. Login shells pick them up here.
+RUN printf '%s\n' \
+      '# llmenv: load injected secrets if present' \
+      'if [ -r /run/secrets/env ]; then' \
+      '    set -a' \
+      '    . /run/secrets/env' \
+      '    set +a' \
+      'fi' > /etc/profile.d/llmenv.sh \
+ && chmod 0644 /etc/profile.d/llmenv.sh
+
 # uid/gid match the macOS host user so bind-mounted files keep sane ownership
 RUN groupadd -g 20 agent 2>/dev/null || true \
  && useradd -u 501 -g 20 -m -s /bin/bash agent \

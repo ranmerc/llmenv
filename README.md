@@ -77,6 +77,10 @@ llmenv secrets rm gh-token
 
 Changing a value takes effect on the next `up`; no recreate needed.
 
+Secrets reach the sandbox through a tmpfs file (`/run/secrets/env`, sourced by login
+shells), never through `container exec -e`, so they do not appear in `ps` or the terminal
+tab title.
+
 ## Tests
 
 Manual cases, fixtures and cleanup: `TEST.md`.

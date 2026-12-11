@@ -99,17 +99,21 @@ exec'd children don't accumulate as zombies and `stop` doesn't wait out a timeou
   re-injected on next `up`.
 - Everything else is container-local. No host `$HOME` mount, ever.
 
-Injected at `exec` time (never baked into container config, so rotation needs no recreate):
+Injected into tmpfs at `up`, never through `container exec -e` (which would expose the
+value in host argv and the terminal title):
 
-| Env | Source |
-|---|---|
-| `OPENCODE_API_KEY` | keychain `opencode-api-key` — omp reads this for OpenCode Go |
-| `GH_TOKEN` | keychain `gh-token` |
-| `GIT_SSH_COMMAND` | `ssh -i /run/secrets/id_ed25519 -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new` |
+| File in `/run/secrets` | Contents | Consumed by |
+|---|---|---|
+| `env` (0400, uid 501) | `OPENCODE_API_KEY`, `GH_TOKEN`, `GIT_SSH_COMMAND` | `/etc/profile.d/llmenv.sh` in the image, sourced by every login shell |
+| `id_ed25519` (0400, uid 501) | decoded private key | `GIT_SSH_COMMAND` from `env` |
 
-`gh auth setup-git` runs once at create (with `GH_TOKEN` present) so https push uses the
-env token. Git identity is written into the env's gitconfig at create from
-`git-user-name` / `git-user-email`.
+Both files are written via stdin by root and vanish when the container stops; each `up`
+re-injects them, so rotating a secret needs no recreate. `container exec` itself carries
+only `-e HOME=/home/agent` — nothing secret is ever in host argv, `ps`, or the tab title.
+
+`gh auth setup-git` runs once at create with `GH_TOKEN` sourced from `/run/secrets/env`, so
+https push uses the env token. Git identity is written into the env's gitconfig at create
+from `git-user-name` / `git-user-email`.
 
 ## Image
 
@@ -126,6 +130,8 @@ or its `llmenv.config-sha` label differs from the current hash.
   it). Binary at `/usr/local/bin/omp`, mode 0555, owned by root so in-container
   self-update fails harmlessly.
 - `/home/agent` exists in the image with uid 501 gid 20, then is shadowed by the bind mount.
+- `/etc/profile.d/llmenv.sh` sources `/run/secrets/env` when present, so login shells get the
+  injected secrets without any `-e` on `container exec`.
 - Image ends with `USER agent` and `CMD ["sleep", "infinity"]`; the container is started
   with `--init`, which provides PID 1 for signal forwarding and child reaping. No `tini`
   package — `--init` already does that.
