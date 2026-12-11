@@ -20,6 +20,7 @@ Four verbs. `up` is the entry point; there is no separate `ex`/`omp`/`sh`.
 | `llmenv up [args…]` | Ensure image → ensure env → create or start container → inject secrets → shell at project root. With `args`: run them instead, non-interactive, exit with their status. |
 | `llmenv up --copy-secrets <env\|path>` | Before starting, merge any missing secret rows from another env into this one. Existing rows are kept and reported; source may be a path (git toplevel) or an env id. |
 | `llmenv down` | `container stop`. Keeps container, home, image. No-op if already stopped/missing. |
+| `llmenv update` | Recreate this env's container on `image_tag`. Builds the image if missing, no-op when already current, exits 0 with a message when there is no container. Home and keychain kept; the container rootfs (installed packages, `/tmp`, `/opt`) is discarded. |
 | `llmenv rm [-f]` | Stop, delete container, delete `~/.llmenv/envs/<name>`. Image and workspace untouched. Confirms on a TTY unless `-f`. |
 | `llmenv secrets` | List the five account names and whether each is set. Never prints values. |
 | `llmenv secrets set KEY` | `security add-generic-password -U … -w` (hidden prompt, no value on argv). |
@@ -170,6 +171,8 @@ stateDiagram-v2
   absent --> running: llmenv up
   running --> stopped: llmenv down
   stopped --> running: llmenv up
+  running --> running: llmenv update
+  stopped --> running: llmenv update
   running --> absent: llmenv rm
   stopped --> absent: llmenv rm
 ```

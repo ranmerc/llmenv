@@ -111,6 +111,21 @@ so `meta.json` will show `/private/tmp/proj-dst`. That is expected.
 | LV-41 | `rm` | after `llmenv rm -f`: `container list`, `ls ~/.llmenv/envs`, keychain lookups | container gone, env dir gone, five rows gone; workspace and image untouched |
 | LV-42 | Usage errors | `llmenv`, `llmenv bogus`, `llmenv down` with no env | exit 1, exit 1, exit 0 with `does not exist` |
 
+## 4b. `llmenv update`
+
+Simulate drift by creating the container from an older tag, e.g. `llmenv/base:c74cc9fd`,
+with the same name/mounts, then resetting the container after each case.
+
+| ID | Case | Steps | Expected |
+|---|---|---|---|
+| LV-43 | `up` warns on drift | container on old tag, run `llmenv up -- true` | prints `image changed (old -> new); run llmenv update`; still starts the old container |
+| LV-44 | Update adopts | `llmenv update` | prints `updating <env>: old -> new`, then `updated …`; container reference is now the new tag |
+| LV-45 | No-op when current | `llmenv update` again | `already on <tag>; nothing to update`, exit 0, container not recreated (same PID/start time) |
+| LV-46 | No container | `container rm -f <env>`, then `llmenv update` | `no container to update; run llmenv up`, exit 0, no container created |
+| LV-47 | Home preserved, rootfs dropped | before update: `echo keep > ~/.llmenv/envs/<env>/home/marker.txt` and `container exec <env> touch /tmp/local-file`; after update check both | `marker.txt` intact; `/tmp/local-file` gone |
+| LV-48 | Secrets preserved | `llmenv secrets` before/after update | all five still `set`; next `up` injects them (`echo $GH_TOKEN`) |
+| LV-49 | No force flag | `llmenv update -f` | exit 1, `usage: llmenv update` |
+
 ---
 
 ## 5. How to test properly

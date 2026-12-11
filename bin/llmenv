@@ -217,6 +217,21 @@ container_running() {
         | jq -e --arg n "$1" 'any(.[]?; .configuration.id == $n and .status.state == "running")' >/dev/null 2>&1
 }
 
+container_tag() {
+    # Image reference the container was created from, without the registry prefix.
+    _ref=$(container inspect "$1" 2>/dev/null | jq -r '.[0].configuration.image.reference // empty' 2>/dev/null || true)
+    printf '%s\n' "${_ref#docker.io/}"
+}
+
+create_container() {
+    # $1 name, $2 project root, $3 env dir, $4 image tag
+    container run -d --name "$1" --init --cpus "$CPUS" --memory "$MEMORY" \
+        --mount "type=bind,source=$2,target=$2" \
+        --mount "type=bind,source=$3/home,target=/home/agent" \
+        --tmpfs /run/secrets \
+        "$4" >/dev/null || die 'could not create the container'
+}
+
 # --- commands ---------------------------------------------------------------
 
 cmd_up() {
@@ -245,7 +260,6 @@ cmd_up() {
 
     check_root "$_name" "$_root"
     require_service
-    ensure_image
     if [ -n "$_copy_src" ]; then
         _src=$(source_env "$_copy_src")
         copy_secrets "$_name" "$_src"
@@ -257,14 +271,15 @@ cmd_up() {
     _tag=$(image_tag)
     _created=0
     if ! container_exists "$_name"; then
-        container run -d --name "$_name" --init --cpus "$CPUS" --memory "$MEMORY" \
-            --mount "type=bind,source=$_root,target=$_root" \
-            --mount "type=bind,source=$_dir/home,target=/home/agent" \
-            --tmpfs /run/secrets \
-            "$_tag" >/dev/null || die 'could not create the container'
+        ensure_image
+        create_container "$_name" "$_root" "$_dir" "$_tag"
         _created=1
-    elif ! container_running "$_name"; then
-        container start "$_name" >/dev/null || die 'could not start the container'
+    else
+        _have=$(container_tag "$_name")
+        [ "$_have" = "$_tag" ] \
+            || msg "llmenv: image changed ($_have -> $_tag); run llmenv update to adopt it"
+        container_running "$_name" || container start "$_name" >/dev/null \
+            || die 'could not start the container'
     fi
 
     _gh=$(secret "$_name" gh-token)
@@ -310,6 +325,37 @@ cmd_up() {
     exec container exec -i -u 501:20 -w "$_root" \
         -e HOME=/home/agent \
         "$_name" bash -l -c "$_cmd"
+}
+
+cmd_update() {
+    _root=$(project_root)
+    _name=$(env_name "$_root")
+    _dir=$(env_dir "$_name")
+
+    check_root "$_name" "$_root"
+    require_service
+
+    if ! container_exists "$_name"; then
+        ensure_image
+        msg "llmenv: no container to update; run llmenv up"
+        return 0
+    fi
+
+    _want=$(image_tag)
+    _have=$(container_tag "$_name")
+    if [ "$_have" = "$_want" ]; then
+        msg "llmenv: already on $_want; nothing to update"
+        return 0
+    fi
+
+    ensure_image
+    msg "llmenv: updating $_name: $_have -> $_want"
+    container rm -f "$_name" >/dev/null 2>&1 || die 'could not remove the old container'
+    mkdir -p "$_dir/home"
+    seed_config "$_name"
+    create_container "$_name" "$_root" "$_dir" "$_want"
+    msg "llmenv: updated $_name; secrets and home kept, packages installed inside the old container are gone"
+    msg 'llmenv: run `llmenv up` to enter'
 }
 
 cmd_down() {
@@ -381,6 +427,8 @@ usage: llmenv <command>
   up [args...]      start the env and open a shell (or run args)
   up --copy-secrets <env|path>
                     seed any missing secrets from another env, then start
+  update            recreate the env on the image built from the current
+                    Containerfile; keeps home and secrets, drops the old rootfs
   down              stop the env
   rm [-f]           delete the env, its home, and its secrets
   secrets           list secret accounts for the current env
@@ -394,6 +442,10 @@ EOF
 _cmd=$1; shift
 case $_cmd in
     up) cmd_up "$@" ;;
+    update)
+        [ $# -eq 0 ] || die 'usage: llmenv update'
+        cmd_update
+        ;;
     down) cmd_down ;;
     rm) cmd_rm "$@" ;;
     secrets) cmd_secrets "$@" ;;

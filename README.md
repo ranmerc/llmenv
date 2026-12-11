@@ -25,9 +25,15 @@ ln -s "$PWD/bin/llmenv" ~/.local/bin/llmenv
 ```
 llmenv up              # build/start the env for this project, open a shell
 llmenv up -- omp -p "fix the tests"   # run one command instead of a shell
+llmenv update          # recreate the env on the image built from the current Containerfile
 llmenv down            # stop it, keep everything
 llmenv rm              # delete container, home dir, and its keychain entries
 ```
+
+`up` never rebuilds an existing container's image. When `Containerfile` or `config/omp.yml`
+changes, the next `up` prints the tag diff and keeps running the old image; `llmenv update`
+builds the new image and recreates the container. Home and keychain survive; in-container
+installs (`/tmp`, `/opt`, apt packages) do not.
 
 Starting a new project with another env's credentials (path or env id):
 
